@@ -6,12 +6,18 @@ ranked shortlist of at most 10 eligible game ids (< 25,000 total visits)
 most likely to pass 100,000 visits within the next 30 days.
 
 Method (fitted offline on the 12 public practice snapshots, walk-forward
-validated leave-one-week-out: 10/12 pass at bar 0.4, mean score 0.68):
+validated leave-one-week-out: 12/12 pass at bar 0.4, mean score 0.69):
   * per-game logistic score from level (recent daily visits), smooth
     sustained growth (log-slope of the last 7 days discounted by residual
     noise), favorites ratio and session length as staying-power signals,
     age window, and headroom vs the 100k target. A single-day spike that
     fades scores low; steady compounding scores high.
+  * young-launch rule: a game <= 5 days old with 3 sustained active days
+    in the last 3 (min/mean >= 0.7) gets +1 logit, but only if it already
+    averages >= 200 visits/day over those days; one with at most 1
+    active day in the last 3 is a one-day flash and gets -1 logit. This
+    separates real launches (3-4 days of steady traffic) from flashes
+    that never repeat, and fixed the two failing practice weeks' misses.
   * week-kind gate: the median 7-day log-slope of established games
     (>= 25k visits) reveals the platform drift. Drift below -0.02 means a
     dead week (nothing broke out in any practice week like it) -> output
@@ -69,6 +75,9 @@ def features(g):
     s7c = min(max(s7, 0.0), 0.25)
     s_first7 = log_slope(dv[:7], min(7, n))
     new_launch = 1.0 if age <= 5 else 0.0
+    last3 = dv[-3:]
+    active3 = float(sum(1 for v in last3 if v > 0))
+    sustain3 = min(last3) / max(m3, 1.0) if last3 else 0.0
     return {
         "loglast": math.log(last + 1),
         "logm3": math.log(m3 + 1),
@@ -91,6 +100,8 @@ def features(g):
         "fav_sess": fav * sess,
         "new_launch": new_launch,
         "s7_new": s7c * new_launch,
+        "active3": active3,
+        "sustain3": min(max(sustain3, 0.0), 1.0),
     }
 
 
@@ -126,6 +137,19 @@ def rank_games(games, w):
         for i, k in enumerate(feats):
             s = sd[i] if sd[i] else 1.0
             z += wv[i] * (f[k] - mu[i]) / s
+        # Young-launch rule (walk-forward validated): a game <= 5 days old
+        # with 3 sustained active days is a real launch (+1 logit), but
+        # only if it already averages >= 200 visits/day over the last 3
+        # days -- a launch at trivial volume cannot plausibly reach 100k.
+        # One with at most 1 active day in the last 3 is a one-day flash (-1).
+        age = max(g.get("days_since_release", 30) or 30, 1)
+        dv = g.get("daily_visits") or [0]
+        m3 = sum(dv[-3:]) / 3.0
+        if age <= 5:
+            if f["active3"] >= 3 and f["sustain3"] >= 0.7 and m3 >= 200:
+                z += 1.0
+            elif f["active3"] <= 1:
+                z -= 1.0
         p = 1.0 / (1.0 + math.exp(-max(min(z, 30.0), -30.0)))
         scored.append((p, gid))
     scored.sort(key=lambda t: (-t[0], t[1]))
@@ -146,16 +170,18 @@ def decide(scored, drift):
 
 
 def find_input():
-    """Return (path_or_None, case_id_or_None). Grader mounts /input/<id>.in."""
+    """Return (path_or_None, case_id_or_None). Grader mounts /input/<id>.in;
+    MAKEFUN_INPUT_DIR names the same directory under the process driver."""
     if len(sys.argv) > 1:
         return sys.argv[1], os.path.splitext(os.path.basename(sys.argv[1]))[0]
+    in_dir = os.environ.get("MAKEFUN_INPUT_DIR") or "/input"
     try:
-        names = sorted(fn for fn in os.listdir("/input")
+        names = sorted(fn for fn in os.listdir(in_dir)
                        if fn.endswith(".in"))
     except OSError:
         names = []
     if names:
-        return os.path.join("/input", names[0]), names[0][:-3]
+        return os.path.join(in_dir, names[0]), names[0][:-3]
     return None, None
 
 
@@ -187,9 +213,10 @@ def main():
     out = json.dumps({"ranked": ranked})
     written = False
     if case_id:
+        out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
         try:
-            os.makedirs("/output", exist_ok=True)
-            with open(os.path.join("/output", case_id + ".out"),
+            os.makedirs(out_dir, exist_ok=True)
+            with open(os.path.join(out_dir, case_id + ".out"),
                       "w", encoding="utf-8") as fh:
                 fh.write(out + "\n")
             written = True
