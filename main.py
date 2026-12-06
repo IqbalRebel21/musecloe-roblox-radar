@@ -1,32 +1,4 @@
 #!/usr/bin/env python3
-"""Undervisited Radar: rank the next Roblox breakout.
-
-Reads one JSON snapshot (games with 14 daily visit counts) and writes a
-ranked shortlist of at most 10 eligible game ids (< 25,000 total visits)
-most likely to pass 100,000 visits within the next 30 days.
-
-Method (fitted offline on the 12 public practice snapshots, walk-forward
-validated leave-one-week-out: 12/12 pass at bar 0.4, mean score 0.69):
-  * per-game logistic score from level (recent daily visits), smooth
-    sustained growth (log-slope of the last 7 days discounted by residual
-    noise), favorites ratio and session length as staying-power signals,
-    age window, and headroom vs the 100k target. A single-day spike that
-    fades scores low; steady compounding scores high.
-  * young-launch rule: a game <= 5 days old with 3 sustained active days
-    in the last 3 (min/mean >= 0.7) gets +1 logit, but only if it already
-    averages >= 200 visits/day over those days; one with at most 1
-    active day in the last 3 is a one-day flash and gets -1 logit. This
-    separates real launches (3-4 days of steady traffic) from flashes
-    that never repeat, and fixed the two failing practice weeks' misses.
-  * week-kind gate: the median 7-day log-slope of established games
-    (>= 25k visits) reveals the platform drift. Drift below -0.02 means a
-    dead week (nothing broke out in any practice week like it) -> output
-    an empty list. Otherwise the list length adapts to how many games the
-    model rates above 0.2 (4 / 6 / 10), because extra picks past the true
-    breakout count cost score on quiet weeks.
-
-Runs on the standard library only, no network, deterministic.
-"""
 import json
 import math
 import os
@@ -39,7 +11,6 @@ P_HIGH = 0.2
 
 
 def log_slope(daily, w):
-    """Slope of log(daily+1) over the last w days (ordinary least squares)."""
     ys = [math.log(v + 1) for v in daily[-w:]]
     n = len(ys)
     if n < 2:
@@ -111,7 +82,6 @@ def load_weights():
 
 
 def week_drift(games):
-    """Median 7-day log-slope of established games: the week's platform drift."""
     slopes = [log_slope(g.get("daily_visits") or [0], 7)
               for g in games if (g.get("visits", 0) or 0) >= 25000]
     if not slopes:
@@ -137,11 +107,6 @@ def rank_games(games, w):
         for i, k in enumerate(feats):
             s = sd[i] if sd[i] else 1.0
             z += wv[i] * (f[k] - mu[i]) / s
-        # Young-launch rule (walk-forward validated): a game <= 5 days old
-        # with 3 sustained active days is a real launch (+1 logit), but
-        # only if it already averages >= 200 visits/day over the last 3
-        # days -- a launch at trivial volume cannot plausibly reach 100k.
-        # One with at most 1 active day in the last 3 is a one-day flash (-1).
         age = max(g.get("days_since_release", 30) or 30, 1)
         dv = g.get("daily_visits") or [0]
         m3 = sum(dv[-3:]) / 3.0
@@ -170,8 +135,6 @@ def decide(scored, drift):
 
 
 def find_input():
-    """Return (path_or_None, case_id_or_None). Grader mounts /input/<id>.in;
-    MAKEFUN_INPUT_DIR names the same directory under the process driver."""
     if len(sys.argv) > 1:
         return sys.argv[1], os.path.splitext(os.path.basename(sys.argv[1]))[0]
     in_dir = os.environ.get("MAKEFUN_INPUT_DIR") or "/input"
